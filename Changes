@@ -1,5 +1,26 @@
 Revision history for Archive-Multics
 
+0.11  2026-12-05
+      - UNPACKED16, the third derivation of the Multics gzip command
+        (gzip -unpacked16): each 9-bit character as two octets,
+        big-endian, the first 0 or 1. Read in gzip files (MU derivation
+        2, or a stored name ending ".BITCOUNT.unpacked16"), and raw, as
+        gunzip -N or conv9 unpack leaves it (recognized by the 16-octet
+        form of archive_data_$ident; NAME.archive.BITCOUNT.unpacked16 is
+        handled like the .dense9 name). Checked: a whole number of
+        characters, every first octet 0 or 1, and in gzip exactly
+        2 x ceil(bits / 9) octets.
+      - Written only when asked for: --u16 (--unpacked16), encoding =>
+        'unpacked16', or set_gzip derivation => 'unpacked16'. A raw
+        unpacked16 archive keeps its form when changed; a gzip archive
+        read as UNPACKED16 is written back by the automatic rule (DENSE9
+        for 9-bit data), since MR12.9's gunzip reads UNPACKED16 as
+        BYTE8 without an error. There is no unpacked16 transfer form:
+        --export writes a dense9 one.
+      - A gzip stored name ending ".BITCOUNT.packed9" is read as DENSE9,
+        as the Multics gunzip now does. An MU derivation above 2 is
+        refused.
+
 0.10  2026-11-25
       - archive --exl --convert utc|original converts every date in an
         archive to the UTC form or back to the original form, as

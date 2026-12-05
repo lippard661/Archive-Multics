@@ -344,6 +344,35 @@ a path. `archive --name-bits` uses the same `NAME.BITCOUNT.dense9` name
 for raw binary components: `x` writes them so, and `r`/`a`/`u` take
 the bit count from it.
 
+## UNPACKED16 (0.11)
+
+Multics gzip (2026-12) adds a third derivation, opt-in with `gzip
+-unpacked16` (`-u16`), never chosen automatically: each 9-bit character
+as two octets, big-endian, the first 0 or 1 (byte for byte what `conv9
+unpack` writes). The stored name is `ENTRYNAME.BITCOUNT.unpacked16`; the
+`MU` derivation is 2; the payload is exactly 2 × ceil(BITCOUNT / 9)
+octets. gunzip also reads a stored name ending `.packed9` as DENSE9.
+MR12.9's gunzip does not know the name: it reads such a file as BYTE8,
+with a matching CRC and ISIZE, and writes a segment twice the right
+length with every other character 0 or 1.
+
+Archive::Multics 0.11 reads UNPACKED16 in gzip (MU derivation 2, the
+stored name, or the 16-octet unpacked16 form of `archive_data_$ident`)
+and in raw files (by those 16 octets, as `gunzip -N` or `conv9 unpack`
+leaves them, named `NAME.archive.BITCOUNT.unpacked16` or not). A raw
+unpacked16 archive must be a whole number of characters, every first
+octet 0 or 1, and at most one segment (2,088,960 octets). It is written
+back raw unpacked16, as read; `--unpacked16` (`--u16`) chooses that form.
+
+A gzip file is written UNPACKED16 only when asked for (`--u16`, or
+`derivation => 'unpacked16'`). An archive read from an UNPACKED16 gzip
+and changed is written back by the automatic rule (DENSE9 for 9-bit
+data), which every gunzip reads, and whose segment digest is `sha256
+-dense9` on Multics. There is no unpacked16 transfer form: `--export`
+of an unpacked16 archive writes a dense9 transfer, whose `-sha256` line
+is `sha256 -dense9` of the segment. Components are still extracted, and
+named with `--name-bits`, in dense9 form.
+
 ## Open questions
 
 - Pad-bit requirement in `$unpack` (zero?).

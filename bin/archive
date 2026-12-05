@@ -19,7 +19,7 @@ use Fcntl qw(:flock :mode);
 use File::Basename qw(fileparse);
 use Getopt::Long qw(:config bundling require_order no_ignore_case);
 
-our $VERSION = '0.10';
+our $VERSION = '0.11';
 my $ME = 'archive';
 
 # ---------------------------------------------------------------------------
@@ -74,6 +74,7 @@ GetOptions(
     'S|salvage'         => \$opt{salvage},
     '9|dense9'          => \$opt{dense9},
     '8|byte8'           => \$opt{byte8},
+    'u16|unpacked16'    => \$opt{unpacked16},
     'B|bit-count'       => \$opt{bitcount},
     'T|transfer'        => \$opt{transfer},
     'bits=s'            => \$opt{bits},
@@ -116,6 +117,9 @@ Options:
   -S, --salvage           read damaged archives as far as possible, with warnings
   -9, --dense9            write the archive in dense9 (9-bit) form
   -8, --byte8             write the archive in byte8 (one octet per character)
+      --u16, --unpacked16 write the archive in unpacked16 (two octets per
+                          character); a gzipped one as UNPACKED16, which
+                          MR12.9's gunzip cannot read
   -T, --transfer          x keys: write binary components as dense9 transfer
                           files (with their bit count), not raw dense9
       --bits N            r, a, u keys: the one path named is raw dense9 data
@@ -272,8 +276,8 @@ sub new_archive_object {
         print STDERR "$ME: --century-pivot must be a number or \"window\"\n";
         exit 2;
     }
-    if ($opt{dense9} && $opt{byte8}) {
-        print STDERR "$ME: --dense9 and --byte8 cannot be used together\n";
+    if ((grep { $opt{$_} } qw(dense9 byte8 unpacked16)) > 1) {
+        print STDERR "$ME: Only one of --dense9, --byte8 and --unpacked16 may be given\n";
         exit 2;
     }
     return Archive::Multics->new(
@@ -395,7 +399,8 @@ sub convert {
             return;
         }
         # A raw archive, in the form it was carried in (a gzipped source
-        # archive is byte8; a transfer file or a DENSE9 gzip is dense9).
+        # archive is byte8; a transfer file or a DENSE9 gzip is dense9; an
+        # UNPACKED16 gzip is unpacked16).
         $ar->set_gzip(0);
         $ar->set_encoding($ar->encoding, transfer => 0);
     }
@@ -403,13 +408,20 @@ sub convert {
         # A gzip file (output named *.gz, as in 0.06), or else the gzip
         # file as a base64 transfer, as encode_base64 would carry it.
         $ar->set_gzip(1, name => (split_path($in))[1], transfer => ($out !~ /\.gz$/),
-            ($opt{dense9} ? (derivation => 'dense9') : $opt{byte8} ? (derivation => 'byte8') : ()));
+            ($opt{dense9} ? (derivation => 'dense9') : $opt{byte8} ? (derivation => 'byte8')
+             : $opt{unpacked16} ? (derivation => 'unpacked16') : ()));
     }
     else {
         # As encode_base64 would write it: -dense9 (and -sha256) for a
-        # dense9 archive, -sha256 alone for a byte8 one; -9 or -8 chooses.
+        # dense9 or unpacked16 archive, -sha256 alone for a byte8 one; -9
+        # or -8 chooses. unpacked16 has no transfer form.
+        if ($opt{unpacked16}) {
+            com_err(0, 'An unpacked16 archive has no transfer form; use --unpacked16 with --gzip.');
+            return;
+        }
         $ar->set_gzip(0);
-        $ar->set_encoding($opt{dense9} ? 'dense9' : $opt{byte8} ? 'byte8' : $ar->encoding, transfer => 1);
+        $ar->set_encoding($opt{dense9} ? 'dense9' : $opt{byte8} ? 'byte8'
+            : $ar->encoding eq 'unpacked16' ? 'dense9' : $ar->encoding, transfer => 1);
     }
     if (-d $out && !-l $out) { com_err(EISDIR, $odisp); return }
     if (-e $out || -l $out) {
@@ -422,8 +434,8 @@ sub convert {
     }
 }
 
-# The form of an archive for messages: byte8, dense9, or gzip (BYTE8 or
-# DENSE9).
+# The form of an archive for messages: byte8, dense9, unpacked16, or gzip
+# (BYTE8, DENSE9 or UNPACKED16).
 sub form_of {
     my ($ar) = @_;
     my $g = $ar->gzip_info;
@@ -432,12 +444,13 @@ sub form_of {
 
 # The file name for an archive_path: the .archive suffix is added (as on
 # Multics) unless the name is a gzipped archive (NAME.archive.gz) or what
-# gunzip -N makes of a DENSE9 one (NAME.archive.BITCOUNT.dense9). Without
+# gunzip -N makes of a DENSE9 or UNPACKED16 one
+# (NAME.archive.BITCOUNT.dense9 or .unpacked16). Without
 # a suffix, NAME.archive.gz is used if it exists and NAME.archive does
 # not, and --gzip makes a new archive NAME.archive.gz.
 sub archive_name {
     my ($dir, $name) = @_;
-    return $name if $name =~ /\.archive\.gz$/ || $name =~ /\.archive\.[0-9]+\.dense9$/;
+    return $name if $name =~ /\.archive\.gz$/ || $name =~ /\.archive\.[0-9]+\.(?:dense9|unpacked16)$/;
     $name .= '.archive' unless $name =~ /\.archive$/;
     my $p = $dir eq '.' ? $name : "$dir/$name";
     if (!-e $p && !-l $p && ($opt{gzip} || -e "$p.gz")) { $name .= '.gz' }
@@ -609,15 +622,15 @@ sub process {
         com_err(0, "$disp is a base64 transfer file; convert it with --import first.");
         return;
     }
-    # NAME.archive.BITCOUNT.dense9 (from gunzip -N): the name must agree
-    # with the contents, and a change would make it wrong.
-    if ($name =~ /\.archive\.([0-9]+)\.dense9$/) {
+    # NAME.archive.BITCOUNT.dense9 or .unpacked16 (from gunzip -N): the
+    # name must agree with the contents, and a change would make it wrong.
+    if ($name =~ /\.archive\.([0-9]+)\.(?:dense9|unpacked16)$/) {
         if ($exists && $1 != $ar->bit_count) {
             com_err(0, "$disp is named for bit count $1, but the archive is " . $ar->bit_count . ' bits.');
             return;
         }
         if ($modifies && !$k->{copy}) {
-            (my $plain = $name) =~ s/\.[0-9]+\.dense9$//;
+            (my $plain = $name) =~ s/\.[0-9]+\.(?:dense9|unpacked16)$//;
             com_err(0, "$disp has its bit count in its name; rename it $plain to change it.");
             return;
         }
@@ -629,10 +642,11 @@ sub process {
         $ar->set_gzip(1, name => $entry);
     }
     # The form written: as read (new archives byte8) unless an option says.
-    if    ($opt{dense9}) { $ar->set_encoding('dense9', transfer => 0) }
-    elsif ($opt{byte8})  { $ar->set_encoding('byte8') }
-    if ($ar->is_gzip && ($opt{dense9} || $opt{byte8})) {
-        $ar->set_gzip(1, derivation => $opt{dense9} ? 'dense9' : 'byte8');
+    if    ($opt{dense9})     { $ar->set_encoding('dense9', transfer => 0) }
+    elsif ($opt{byte8})      { $ar->set_encoding('byte8') }
+    elsif ($opt{unpacked16}) { $ar->set_encoding('unpacked16') }
+    if ($ar->is_gzip && ($opt{dense9} || $opt{byte8} || $opt{unpacked16})) {
+        $ar->set_gzip(1, derivation => $opt{dense9} ? 'dense9' : $opt{byte8} ? 'byte8' : 'unpacked16');
     }
 
     if (!$k->{empty} && $exists && !$ar->list_components) {
@@ -1211,8 +1225,8 @@ extracts, lists, replaces, updates and deletes its components. It
 behaves like the Multics C<archive> (C<ac>) command of MR12.8: same keys,
 same arguments, same messages and the same table layout.
 
-Archives come from Multics in one of two forms, and B<archive> reads
-both, telling them apart from the first octets:
+Archives come from Multics in one of three forms, and B<archive> reads
+all of them, telling them apart from the first octets:
 
 =over 4
 
@@ -1231,6 +1245,14 @@ of characters cannot be extracted at all.
 Every 9 bits kept: the segment's bits, big-endian, 8 characters packed
 into 9 octets, the last 72 bits padded with zeros. Its SHA-256 is what
 C<sha256 -dense9> prints for the segment on Multics.
+
+=item unpacked16
+
+Every 9 bits kept, each character as two octets, big-endian, the first 0
+or 1: what the Multics C<gzip -unpacked16> compresses, and what
+C<gunzip -N> leaves of it on Unix (C<conv9 unpack> writes the same). It
+has no transfer form and no C<sha256> form on Multics; B<--export>
+writes a dense9 transfer of it, whose digest is C<sha256 -dense9>.
 
 =back
 
@@ -1431,6 +1453,12 @@ Use this to add 9-bit components to a byte8 archive, or to convert one.
 
 Write the archive in byte8 form. Refused if it holds 9-bit data.
 
+=item B<--u16>, B<--unpacked16>
+
+Write the archive in unpacked16 form, or a gzipped archive as
+UNPACKED16 (see L</GZIPPED ARCHIVES>). With B<--export>, only with
+B<--gzip>. Only one of B<-9>, B<-8> and B<--u16> may be given.
+
 =item B<-T>, B<--transfer>
 
 With the extract keys, write components that have 9-bit data as dense9
@@ -1461,8 +1489,9 @@ option, such names have no special meaning.
 
 Convert a transfer file (C<encode_base64> output, with C<-dense9> or
 C<-byte8>, and/or C<-sha256> header lines), a gzip file, or base64 of a gzip file
-to an archive: raw dense9 from a dense9 transfer or a DENSE9 gzip, byte8
-from byte8 data or a BYTE8 gzip. The
+to an archive: raw dense9 from a dense9 transfer or a DENSE9 gzip, raw
+unpacked16 from an UNPACKED16 gzip, byte8 from byte8 data or a BYTE8
+gzip. The
 C<.archive> suffix is added to I<archive_path> if it is missing; if the
 file exists, you are asked whether to replace it.
 
@@ -1471,7 +1500,8 @@ file exists, you are asked whether to replace it.
 Convert an archive to a transfer file, ready for C<decode_base64> on
 Multics, as C<encode_base64> would write it: a dense9 archive with
 C<-dense9> and C<-sha256> lines, a byte8 archive with C<-byte8> and
-C<-sha256> lines, then base64 of its octets. B<-9> or B<-8> chooses the
+C<-sha256> lines, then base64 of its octets; an unpacked16 archive is
+written as a dense9 transfer. B<-9> or B<-8> chooses the
 form (B<-8> is refused for an archive with 9-bit data). With B<--gzip>,
 the archive is gzipped first, as the Multics C<gzip> command does it, and
 the gzip file is written as C<encode_base64> would carry it (C<-byte8>
@@ -1624,7 +1654,17 @@ B<--gzip> is given and neither does). A name ending
 C<.archive.>I<BITCOUNT>C<.dense9>, which is what C<gunzip -N> makes of a
 DENSE9 file, is read as it is, if the bit count agrees with the
 archive's; it cannot be changed under that name, since the name would
-then be wrong. B<-9> and B<-8> choose the derivation when writing.
+then be wrong. The same holds for C<.archive.>I<BITCOUNT>C<.unpacked16>.
+B<-9> and B<-8> choose the derivation when writing.
+
+UNPACKED16, the Multics C<gzip -unpacked16> form (each character as two
+octets; stored name I<entry>C<.>I<BITCOUNT>C<.unpacked16>, or C<MU>
+derivation 2), is read like the others, and written only with
+B<--u16>. A change to an archive read from an UNPACKED16 file is written
+back by the automatic rule, DENSE9 for an archive with 9-bit data,
+unless B<--u16> is given again: the C<gunzip> of MR12.9 and earlier
+reads UNPACKED16 as BYTE8, without an error, and makes a segment twice
+the right length.
 
 The Multics transfer is C<gzip> then C<encode_base64> there, and
 B<--import> here (or C<base64 -d> and this command, or C<gunzip -N>).

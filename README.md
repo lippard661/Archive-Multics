@@ -89,7 +89,10 @@ From Perl:
   read them (BYTE8 for text, DENSE9 with the bit count in the stored
   name), are read by every key and written back gzipped; `--gzip` makes
   new ones, `--gzip --export` writes a gzip file for Multics, and
-  `--import` takes a gzip file or base64 of one.
+  `--import` takes a gzip file or base64 of one. UNPACKED16 (`gzip
+  -unpacked16`, two octets a character) is read too, gzipped or raw (as
+  `gunzip -N` leaves it), and written only with `--u16`: MR12.9's
+  gunzip silently misreads it.
 - Archives downloaded from the MIT Multics source site end with Bull's
   copyright notice, appended as a malformed extra component. It is
   recognized, ignored with a warning, and left out of anything written.

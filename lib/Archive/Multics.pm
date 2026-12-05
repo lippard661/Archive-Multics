@@ -3,7 +3,7 @@ package Archive::Multics;
 use strict;
 use warnings;
 
-our $VERSION = '0.10';
+our $VERSION = '0.11';
 
 use Carp qw(croak);
 use Fcntl qw(:mode);
@@ -28,6 +28,9 @@ use constant HEADER_SIZE  => 100;                           # 25 words
 # dense9 transfers (DENSE9.md): 8 nine-bit characters per 9 octets.
 use constant MAX_BITS     => 9_400_320;                     # one 255K-word segment
 use constant MAX_OCTETS   => 9 * int((9_400_320 + 71) / 72); # its dense9 size
+# unpacked16 (Multics gzip -unpacked16, conv9 unpack): each character as two
+# octets, big-endian, the first 0 or 1.
+use constant MAX_U16_OCTETS => 2 * int(9_400_320 / 9);       # one segment
 use constant TRANSFER_WIDTH => 64;                          # base64 line width we write
 
 # Seconds between 1901-01-01 00:00 GMT (Multics clock epoch) and 1970-01-01.
@@ -73,7 +76,7 @@ sub new {
         validate   => $opt{validate} // 'full',  # 'full' or 'basic'
         date_form  => $opt{date_form} // 'original', # dates of a new archive: 'original' or 'iso'
         salvage    => $opt{salvage},            # skip damage instead of failing
-        force_enc  => $opt{encoding},           # 'byte8' or 'dense9': don't detect
+        force_enc  => $opt{encoding},           # 'byte8', 'dense9' or 'unpacked16': don't detect
         encoding   => $opt{encoding} // 'byte8', # how the archive is read/written
         transfer   => $opt{transfer} // 0,
         transfer_opt => $opt{transfer},         # explicit: overrides the form read
@@ -86,8 +89,8 @@ sub new {
         unless $self->{date_form} =~ /^(?:original|iso)$/;
     croak "century_pivot must be a number from 0 to 100 or 'window'"
         unless $self->{pivot} =~ /^(?:window|\d+)$/ && ($self->{pivot} eq 'window' || $self->{pivot} <= 100);
-    croak "encoding must be 'byte8' or 'dense9'"
-        if defined $opt{encoding} && $opt{encoding} !~ /^(?:byte8|dense9)$/;
+    croak "encoding must be 'byte8', 'dense9' or 'unpacked16'"
+        if defined $opt{encoding} && $opt{encoding} !~ /^(?:byte8|dense9|unpacked16)$/;
     if (defined $opt{file}) {
         $self->read($opt{file}) or return;
     }
@@ -119,8 +122,9 @@ sub read {
 }
 
 # Reads byte8 (one octet per character), raw dense9 (8 characters packed
-# in 9 octets), or a dense9 transfer file ("-dense9 N" line, then base64),
-# as detected from the first octets unless 'encoding' was given to new().
+# in 9 octets), raw unpacked16 (two octets per character), or a dense9
+# transfer file ("-dense9 N" line, then base64), as detected from the first
+# octets unless 'encoding' was given to new().
 sub read_string {
     my ($self, $buf) = @_;
     return $self->_read_gzip($buf) if substr($buf, 0, 2) eq "\x1f\x8b" && !$self->{in_gzip};
@@ -129,7 +133,7 @@ sub read_string {
     my ($enc, $transfer, $d9raw) = ('byte8', 0, 0);
     my $force = $self->{force_enc} // '';
     $self->{warnings} = [];
-    my $hi;    # dense9: the 9th bits, one octet (0 or 1) per character
+    my $hi;    # dense9, unpacked16: the 9th bits, one octet (0 or 1) per character
     my ($tbits, $toct);
     if ($buf =~ /\A-(?:dense9 |sha256 |byte8\r?\n)/) {
         ($tbits, $toct) = $self->_decode_transfer($buf) or return;
@@ -169,6 +173,16 @@ sub read_string {
         ($buf, $hi) = _unpack9_split(substr($buf, 0, length($buf) - length($buf) % 9));
         ($enc, $d9raw) = ('dense9', 1);
     }
+    elsif ($force eq 'unpacked16' || ($force eq '' && length($buf) >= 16 && substr($buf, 0, 16) eq _u16_ident())) {
+        return $self->_fail(not_archive => 'It is ' . length($buf) . ' octets; one segment in unpacked16 form is at most '
+            . MAX_U16_OCTETS . '.') if length($buf) > MAX_U16_OCTETS;
+        return $self->_fail(not_archive => 'A raw unpacked16 file is a whole number of 2-octet characters.')
+            if length($buf) % 2;
+        ($buf, $hi) = _unpack16_split($buf);
+        return $self->_fail(not_archive => 'It is not unpacked16: the first octet of character '
+            . ($-[0] + 1) . ' is above 1.') if $hi =~ /[^\0\x01]/;
+        $enc = 'unpacked16';
+    }
     local $self->{keep_warnings} = 1;
     my $comps = $self->_parse($buf, $d9raw, $hi) or return;
     $self->{components} = $comps;
@@ -184,7 +198,7 @@ sub read_string {
     return $self->_ok;
 }
 
-# The archive as written: byte8, raw dense9, or a dense9 transfer file,
+# The archive as written: byte8, raw dense9, raw unpacked16, or a dense9 transfer file,
 # following the form it was read in (or set_encoding). Undef, with an
 # error, if byte8 is asked for and the archive holds 9-bit data.
 sub as_string {
@@ -197,6 +211,12 @@ sub as_string {
             if $bits > MAX_BITS;
         my $oct = _pack9($s, $bits);
         return $self->{transfer} ? _encode_transfer($oct, $bits) : $oct;
+    }
+    if ($self->{encoding} eq 'unpacked16') {
+        my $bits = 9 * length $s;
+        return $self->_fail(io => "The archive is $bits bits; the limit is " . MAX_BITS . '.')
+            if $bits > MAX_BITS;
+        return _pack16($s);
     }
     return $self->_fail(ninth_bit => 'Write it in dense9 instead.') if $s =~ /[^\x00-\xFF]/;
     utf8::downgrade($s);
@@ -214,17 +234,20 @@ sub _encode_transfer_byte8 {
 
 # ---------------------------------------------------------------------------
 # gzip, as written and read by the Multics gzip and gunzip commands: one
-# member; the payload is the archive as byte8 octets (BYTE8) or packed
-# dense9 (DENSE9). The bit count comes from an "MU" extra subfield (read,
-# never written: some gunzips mishandle an extra field), else from a stored
-# name ending ".BITCOUNT.dense9", else nine bits to the octet.
+# member; the payload is the archive as byte8 octets (BYTE8), packed dense9
+# (DENSE9), or two octets a character (UNPACKED16). The bit count comes from
+# an "MU" extra subfield (read, never written: some gunzips mishandle an
+# extra field), else from a stored name ending ".BITCOUNT.dense9" (or
+# ".packed9", read as dense9) or ".BITCOUNT.unpacked16", else nine bits to
+# the octet. UNPACKED16 is written only when asked for: MR12.9's gunzip
+# reads it as BYTE8, silently, with a matching CRC.
 
 use constant GZIP_OS_UNIX => 3;
 
 sub is_gzip { $_[0]{gzip} ? 1 : 0 }
 sub gzip_info { $_[0]{gzip} ? { %{ $_[0]{gzip} } } : undef }
 
-# set_gzip(1, name => $entry, derivation => 'auto'|'byte8'|'dense9'), or
+# set_gzip(1, name => $entry, derivation => 'auto'|'byte8'|'dense9'|'unpacked16'), or
 # set_gzip(0). The name is the Multics entry name stored in the file.
 sub set_gzip {
     my ($self, $on, %o) = @_;
@@ -232,7 +255,8 @@ sub set_gzip {
     my $g = $self->{gzip} //= {};
     $g->{name} = $o{name} if defined $o{name};
     my $d = $o{derivation} // $g->{derivation_opt} // 'auto';
-    croak "derivation must be 'auto', 'byte8' or 'dense9'" unless $d =~ /^(?:auto|byte8|dense9)$/;
+    croak "derivation must be 'auto', 'byte8', 'dense9' or 'unpacked16'"
+        unless $d =~ /^(?:auto|byte8|dense9|unpacked16)$/;
     $g->{derivation_opt} = $d;
     $g->{transfer} = $o{transfer} ? 1 : 0 if exists $o{transfer};
     return $self->_ok;
@@ -254,6 +278,10 @@ sub _gzip_string {
     if ($d eq 'dense9') {
         $payload = _pack9($s, $bits);
         $name = "$entry.$bits.dense9";
+    }
+    elsif ($d eq 'unpacked16') {
+        $payload = _pack16($s);
+        $name = "$entry.$bits.unpacked16";
     }
     else {
         return $self->_fail(ninth_bit => 'Use the dense9 derivation instead.') if $ninth;
@@ -293,8 +321,8 @@ sub _read_gzip {
             last if $q + 4 + $len > length $x;
             if ($id eq 'MU' && $len >= 6 && !$mu) {
                 my ($ver, $der, $bc) = unpack 'C C V', substr($x, $q + 4, 6);
-                return $bad->("The MU subfield has an unknown derivation ($der).") if $der > 1;
-                $mu = { derivation => $der ? 'dense9' : 'byte8', bits => $bc };
+                return $bad->("The MU subfield has an unknown derivation ($der).") if $der > 2;
+                $mu = { derivation => (qw(byte8 dense9 unpacked16))[$der], bits => $bc };
             }
             $q += 4 + $len;
         }
@@ -338,13 +366,14 @@ sub _read_gzip {
     # Where the bit count comes from, in gunzip's order.
     my ($der, $bits, $src);
     if ($mu) { ($der, $bits, $src) = ($mu->{derivation}, $mu->{bits}, 'MU subfield') }
-    elsif (defined $fname && $fname =~ /\.([0-9]{1,8})\.dense9\z/) {
-        ($der, $bits, $src) = ('dense9', $1 + 0, 'stored name');
+    elsif (defined $fname && $fname =~ /\.([0-9]{1,8})\.(dense9|packed9|unpacked16)\z/) {
+        ($der, $bits, $src) = ($2 eq 'unpacked16' ? 'unpacked16' : 'dense9', $1 + 0, 'stored name');
     }
     if (defined $der) {
-        my $want = $der eq 'dense9' ? 9 * int(($bits + 71) / 72) : $bits / 9;
+        my $want = $der eq 'dense9' ? 9 * int(($bits + 71) / 72)
+                 : $der eq 'unpacked16' ? 2 * int(($bits + 8) / 9) : $bits / 9;
         return $bad->("Its $src gives bit count $bits ($der), which is "
-            . ($der eq 'dense9' ? "$want octets" : 'not a whole number of octets')
+            . ($der eq 'byte8' && $bits % 9 ? 'not a whole number of octets' : "$want octets")
             . '; it holds ' . length($out) . '.')
             if $want != length($out) || ($der eq 'byte8' && $bits % 9);
     }
@@ -358,7 +387,7 @@ sub _read_gzip {
     return $bad->("Its $src gives bit count $bits, but the archive is " . $self->bit_count . ' bits.')
         if defined $bits && $bits != $self->bit_count;
     my $entry = $fname;
-    $entry =~ s/\.[0-9]{1,8}\.dense9\z// if defined $entry;
+    $entry =~ s/\.[0-9]{1,8}\.(?:dense9|packed9|unpacked16)\z// if defined $entry;
     $self->{gzip} = { name => $entry, stored_name => $fname, mtime => $mtime,
                       derivation => $self->{encoding}, bits_from => $src };
     return $self->_ok;
@@ -376,10 +405,12 @@ sub bit_count {
 sub encoding { $_[0]{encoding} }
 sub is_transfer { $_[0]{transfer} || $_[0]{b64} ? 1 : 0 }
 
-# set_encoding('byte8') or set_encoding('dense9', transfer => 0|1).
+# set_encoding('byte8'), set_encoding('dense9', transfer => 0|1), or
+# set_encoding('unpacked16') (which has no transfer form).
 sub set_encoding {
     my ($self, $enc, %o) = @_;
-    croak "encoding must be 'byte8' or 'dense9'" unless $enc =~ /^(?:byte8|dense9)$/;
+    croak "encoding must be 'byte8', 'dense9' or 'unpacked16'" unless $enc =~ /^(?:byte8|dense9|unpacked16)$/;
+    croak 'unpacked16 has no transfer form' if $enc eq 'unpacked16' && $o{transfer};
     $self->{encoding} = $enc;
     $self->{transfer} = $o{transfer} // 0;
     return 1;
@@ -436,6 +467,29 @@ sub _join9 {
 {
     my $ident9;
     sub _dense9_ident { $ident9 //= _pack9(IDENT) }
+}
+
+# ---------------------------------------------------------------------------
+# unpacked16: each character as a big-endian 16-bit value, so two octets,
+# the first 0 or 1 (the 9th bit). No padding: 2 * characters octets.
+
+sub _pack16 {
+    my ($chars) = @_;
+    croak 'internal error: character above 0777 in 9-bit data' if $chars =~ /[^\x00-\x{1FF}]/;
+    return pack 'n*', map { ord } split //, $chars;
+}
+
+# Split into the low octet of each character and its first octet (the 9th
+# bit, which the caller checks is 0 or 1): the same pair of strings as
+# _unpack9_split gives.
+sub _unpack16_split {
+    my ($oct) = @_;
+    return (pack('C*', unpack '(xC)*', $oct), pack('C*', unpack '(Cx)*', $oct));
+}
+
+{
+    my $ident16;
+    sub _u16_ident { $ident16 //= _pack16(IDENT) }
 }
 
 sub _encode_transfer {
@@ -1320,12 +1374,15 @@ command and its deliberate differences from Multics.
 
 A file beginning with the gzip magic number is decompressed and read as
 the Multics C<gunzip> command reads it. Its payload is the archive as
-byte8 octets (BYTE8) or packed dense9 (DENSE9); the bit count comes from
-an C<MU> extra subfield if there is one (version, derivation 0 = BYTE8 or
-1 = DENSE9, 32-bit little-endian bit count; subfields are walked, and a
-data length over six is allowed), else from a stored name ending
-C<.>I<BITCOUNT>C<.dense9>, else nine bits to the octet. A bit count given
-must match both the octet count and the archive's own. Only one member is
+byte8 octets (BYTE8), packed dense9 (DENSE9), or two octets a character
+(UNPACKED16); the bit count comes from an C<MU> extra subfield if there
+is one (version, derivation 0 = BYTE8, 1 = DENSE9 or 2 = UNPACKED16,
+32-bit little-endian bit count; subfields are walked, and a data length
+over six is allowed), else from a stored name ending
+C<.>I<BITCOUNT>C<.dense9> (or C<.packed9>, read as DENSE9) or
+C<.>I<BITCOUNT>C<.unpacked16>, else nine bits to the octet. A bit count
+given must match both the octet count (for UNPACKED16, twice the number
+of characters) and the archive's own. Only one member is
 read, a gzip file inside a gzip file is refused, the expanded size is
 limited to one segment, and the stored name is never used as a file name.
 
@@ -1333,7 +1390,12 @@ Written, an archive is gzipped as the Multics C<gzip> command does it:
 BYTE8 unless the archive holds 9-bit data, DENSE9 otherwise, with the
 stored name I<entry> (BYTE8) or I<entry>C<.>I<BITCOUNT>C<.dense9>
 (DENSE9), no extra field, and operating system code 3 (Unix). An
-archive read from a gzip file is written back as one.
+archive read from a gzip file is written back as one, by the same rule,
+whatever derivation it was read in. UNPACKED16 is written only when asked
+for (C<derivation =E<gt> 'unpacked16'>), with the stored name
+I<entry>C<.>I<BITCOUNT>C<.unpacked16>: the C<gunzip> of MR12.9 and
+earlier reads such a file as BYTE8, without an error, and makes a
+segment twice the right length.
 
 =head1 CONSTRUCTOR
 
@@ -1391,11 +1453,18 @@ Writing such an archive produces a clean one.
 
 =item encoding
 
-C<byte8> or C<dense9>: read the archive in this form instead of
-detecting it, and write it in this form. With C<dense9>, a transfer file
-is still recognized by its first line; with C<byte8>, one is refused. Without it, the form is detected: a transfer
-file, then the 9-octet dense9 form of C<archive_data_$ident> at offset 0,
-otherwise byte8. New archives are byte8.
+C<byte8>, C<dense9> or C<unpacked16>: read the archive in this form
+instead of detecting it, and write it in this form. With C<dense9>, a
+transfer file is still recognized by its first line; with C<byte8>, one
+is refused. Without it, the form is detected: a transfer file, then the
+9-octet dense9 form of C<archive_data_$ident> at offset 0, then its
+16-octet unpacked16 form, otherwise byte8. New archives are byte8.
+
+unpacked16 is the form of Multics C<gzip -unpacked16> and C<conv9
+unpack>: each 9-bit character as a big-endian 16-bit value, so two
+octets, the first 0 or 1, with no padding. A raw unpacked16 file must be
+a whole number of characters, every first octet 0 or 1, and at most one
+segment (2,088,960 octets).
 
 =item transfer
 
@@ -1414,15 +1483,15 @@ Read this archive immediately.
 
 =head2 read($path), read_string($bytes)
 
-Read an archive from a file or a string, in any of the three forms.
+Read an archive from a file or a string, in any of the forms above.
 Returns false on error.
 
 =head2 encoding, is_transfer, set_encoding($enc, transfer => $bool)
 
-The form the archive is read in and will be written in (C<byte8> or
-C<dense9>), whether it is written as a transfer file (dense9: C<-dense9>
-and C<-sha256> lines; byte8: a C<-sha256> line; then base64), and a way
-to change both. Writing byte8 fails with C<ninth_bit> if any
+The form the archive is read in and will be written in (C<byte8>,
+C<dense9> or C<unpacked16>), whether it is written as a transfer file
+(dense9: C<-dense9> and C<-sha256> lines; byte8: a C<-sha256> line; then
+base64; unpacked16 has no transfer form), and a way to change both. Writing byte8 fails with C<ninth_bit> if any
 component has 9-bit data.
 
 =head2 is_gzip, gzip_info, set_gzip($on, name => $entry, derivation => $d, transfer => $bool)
@@ -1430,8 +1499,8 @@ component has 9-bit data.
 Whether the archive was read from, and will be written as, a gzip file;
 what its header said (C<stored_name>, C<name>, C<mtime>, C<derivation>,
 C<bits_from>); and a way to turn gzip on or off. C<name> is the Multics
-entry name to store; C<derivation> is C<auto> (the default), C<byte8> or
-C<dense9>; with C<transfer>, the gzip file is written as a base64
+entry name to store; C<derivation> is C<auto> (the default), C<byte8>,
+C<dense9> or C<unpacked16>; with C<transfer>, the gzip file is written as a base64
 transfer (C<-byte8> and C<-sha256> lines, then base64), as
 C<encode_base64> carries a C<.gz>. See L</GZIP>.
 
