@@ -21,6 +21,7 @@ t/15-gzip.t
 t/16-sha256.t
 t/17-iso-dates.t
 t/18-unpacked16.t
+t/19-too-big.t
 t/data/README
 t/data/bound_secure_hash_.dense9
 t/data/tests.ac_t.txt

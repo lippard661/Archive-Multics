@@ -3,7 +3,7 @@ package Archive::Multics;
 use strict;
 use warnings;
 
-our $VERSION = '0.11';
+our $VERSION = '0.12';
 
 use Carp qw(croak);
 use Fcntl qw(:mode);
@@ -55,6 +55,7 @@ our %MESSAGES = (
     bad_transfer          => 'Not a valid base64 transfer file.',
     bad_gzip              => 'Not a valid gzip file.',
     bad_data              => 'Component data is not 9-bit characters.',
+    too_big               => 'The data is too large for a segment.',
     bad_date              => 'Invalid date.',
     date_range            => 'Date cannot be written in the original form.',
     io                    => 'I/O error.',
@@ -1128,6 +1129,9 @@ sub _make_component {
     # A year the original form cannot hold is written in the ISO form,
     # even in an original-form archive, rather than read back a century off.
     $form = 'iso' if $form eq 'original' && !($self->_original_ok($now) && $self->_original_ok($mod));
+    return $self->_fail(too_big => 'It is ' . length($data) . ' characters; a component holds at most '
+        . MAX_BITS / 9 . ' (one segment).')
+        if !defined $a{bit_count} && length($data) > MAX_BITS / 9;
     my $bc  = $a{bit_count} // 9 * length($data);
     return $self->_fail(bad_data => "Bit count \"$bc\" is not a number from 0 to " . MAX_BITS . '.')
         unless $bc =~ /^[0-9]+$/ && $bc <= MAX_BITS;
@@ -1671,7 +1675,7 @@ Also available as C<$Archive::Multics::error> and
 C<$Archive::Multics::error_code>. Codes: C<not_archive>,
 C<archive_fmt_err>, C<no_component>, C<namedup>, C<dupname>, C<entlong>,
 C<bad_name>, C<not_text>, C<ninth_bit>, C<bad_transfer>, C<bad_gzip>,
-C<bad_data>, C<io>.
+C<bad_data>, C<too_big>, C<bad_date>, C<date_range>, C<io>.
 
 =head1 COMPONENT METHODS
 

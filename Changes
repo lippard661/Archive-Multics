@@ -1,5 +1,14 @@
 Revision history for Archive-Multics
 
+0.12  2026-12-06
+      - Data too large for a segment (more than 1,044,480 characters) is
+        reported as such (error code too_big), instead of as "Component
+        data is not 9-bit characters. Bit count ... is not a number from
+        0 to 9400320.", which quoted nine times the file size and read as
+        if the file's name were being taken for a bit count. The archive
+        command refuses a source file more than twice the dense9 size of
+        a segment without reading it.
+
 0.11  2026-12-05
       - UNPACKED16, the third derivation of the Multics gzip command
         (gzip -unpacked16): each 9-bit character as two octets,

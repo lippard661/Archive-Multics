@@ -19,7 +19,7 @@ use Fcntl qw(:flock :mode);
 use File::Basename qw(fileparse);
 use Getopt::Long qw(:config bundling require_order no_ignore_case);
 
-our $VERSION = '0.11';
+our $VERSION = '0.12';
 my $ME = 'archive';
 
 # ---------------------------------------------------------------------------
@@ -920,6 +920,14 @@ sub do_replace {
                 return 0;
             }
             $updated_something = 1 if $newer > 0;
+        }
+        # Far too large for a segment in any form (a base64 transfer file
+        # of a full segment is under twice its dense9 size): refuse it
+        # without reading it.
+        if (($st[7] // 0) > 2 * Archive::Multics::MAX_OCTETS()) {
+            my $e = "$sdisp is $st[7] octets; a component holds at most "
+                . Archive::Multics::MAX_BITS() / 9 . ' characters (one segment).';
+            return $fail->(\$e);
         }
         open my $fh, '<:raw', $src or return $fail->($!);
         my $contents = do { local $/; <$fh> } // '';
