@@ -11,7 +11,8 @@ use lib "$FindBin::Bin/../lib";
 use Archive::Multics;
 
 # packed9 (backlog/PACKED9-MIGRATION.md): the dense9 octets without the
-# last group's fill, ceil(bits / 8) octets, as conv9 pack and Multics
+# last group's fill, its characters padded to an octet,
+# ceil(9 * ceil(bits / 9) / 8) octets, as conv9 pack and Multics
 # gzip -packed9 write it. Its length gives the character count. Read and
 # written raw, in a transfer ("-packed9 N"), and in gzip (MU derivation 3,
 # or a stored name ending ".BITCOUNT.packed9"). dense9 stays the default
@@ -23,14 +24,17 @@ sub gz    { my ($data, %o) = @_; my $out; gzip(\$data => \$out, %o) or die $Gzip
 sub ungz  { my $in = shift; my $out; gunzip(\$in => \$out) or die $GunzipError; $out }
 
 # An independent packer: each character as nine bits, the first $bits
-# kept, padded with zero bits to an octet.
+# kept and the rest of the last character zero, the whole characters then
+# padded with zero bits to an octet (conv9 pack).
 sub p9 {
     my ($chars, $bits) = @_;
     my $b = join '', map { sprintf '%09b', ord } split //, $chars;
-    $b = substr($b, 0, $bits // length $b);
+    $bits //= length $b;
+    $b = substr($b, 0, $bits) . '0' x (9 * int(($bits + 8) / 9) - $bits);
     $b .= '0' x ((8 - length($b) % 8) % 8);
     return pack 'B*', $b;
 }
+sub p9len { my $bits = shift; int((9 * int(($bits + 8) / 9) + 7) / 8) }
 
 is Archive::Multics::NINE(), 'dense9', 'the default 9-bit form is dense9 (until MR12.10)';
 
@@ -42,7 +46,7 @@ for my $bits (1 .. 300) {
     my $chars = join '', map { chr(($_ * 37 + 0400) % 01000) } 1 .. int(($bits + 8) / 9);
     my $got = Archive::Multics::_pack9($chars, $bits, 'packed9');
     if ($got ne p9($chars, $bits)) { fail "_pack9 packed9 at $bits bits"; last }
-    if (length($got) != int(($bits + 7) / 8)) { fail "packed9 length at $bits bits"; last }
+    if (length($got) != p9len($bits)) { fail "packed9 length at $bits bits"; last }
 }
 pass '_pack9 packed9 agrees with the reference for every bit count to 300';
 
@@ -134,7 +138,17 @@ is $even->bit_count % 72, 0, '(reference: an even number of words)';
     is $b->gzip_info->{name}, 'p.archive', '... entry name';
     my $c = Archive::Multics->new;
     $c->read_string($b->as_string);
-    is $c->gzip_info->{derivation}, 'dense9', 'rewritten: DENSE9 by the automatic rule';
+    is $c->gzip_info->{derivation}, 'packed9', 'rewritten: PACKED9 kept (packed9 in, packed9 out)';
+    my $dg = Archive::Multics->new;
+    $dg->read_string(gz($D9, Name => "d.archive.$BITS.dense9"));
+    $dg->read_string($dg->as_string);
+    is $dg->gzip_info->{derivation}, 'dense9', 'a DENSE9 gzip rewritten: DENSE9 (the default)';
+    my $tg = Archive::Multics->new;
+    $tg->read_string($b->as_string);
+    $tg->delete_component('nine');
+    my $tg2 = Archive::Multics->new;
+    $tg2->read_string($tg->as_string);
+    is $tg2->gzip_info->{derivation}, 'byte8', 'PACKED9 with its 9-bit data deleted: BYTE8 (the Multics rule)';
 
     my $mu = pack('a2 v C C V', 'MU', 6, 1, 3, $BITS);
     ok $b->read_string(gz($P9, ExtraField => $mu)), 'MU derivation 3' or diag $b->error;
@@ -150,10 +164,17 @@ is $even->bit_count % 72, 0, '(reference: an even number of words)';
     # Fills other than 0 and 4 (MIGRATION.md): a component of 135 bits,
     # 17 octets packed9, 18 dense9.
     my $nine = join '', map { chr } 0400 .. 0416;
-    for my $bits (135, 130, 64, 70) {
+    # The length is of whole characters (convert_packed9_$pack9,
+    # encode_base64 -packed9, conv9), not of the bit count: 10 bits is two
+    # characters, 18 bits, three octets.
+    is Archive::Multics::_octets9(10, 'packed9'), 3, '10 bits: 3 octets packed9, not 2';
+    ok !Archive::Multics->new->source_data("\xFF\xC0", bits => 10), '... 2 octets refused';
+    my ($ten) = Archive::Multics->new->source_data("\xFF\xC0\0", bits => 10);
+    is length($ten), 2, '... 3 accepted: two characters';
+    for my $bits (135, 130, 64, 70, 10) {
         my $s = substr($nine, 0, int(($bits + 8) / 9));
         my ($d, %at) = Archive::Multics->new->source_data(p9($s, $bits), bits => $bits);
-        is length(p9($s, $bits)), int(($bits + 7) / 8), "(reference: $bits bits, " . length(p9($s, $bits)) . ' octets packed9)';
+        is length(p9($s, $bits)), p9len($bits), "(reference: $bits bits, " . length(p9($s, $bits)) . ' octets packed9)';
         ok defined $d, "source_data, packed9, $bits bits" or diag Archive::Multics->error;
         is Archive::Multics::_pack9($d, $at{bit_count}, 'packed9'), p9($s, $bits), '... same bits';
     }
@@ -194,7 +215,7 @@ spew('q.archive', $D9);
 my $out = qx{$CMD -B --p9 d q alpha 2>&1};
 like $out, qr/packed9\)/, '--p9 converts a dense9 archive';
 my $qbits = Archive::Multics->new(file => 'q.archive')->bit_count;
-is length(slurp('q.archive')), int(($qbits + 7) / 8), '... ceil(bits / 8) octets';
+is length(slurp('q.archive')), p9len($qbits), '... ceil(9 * ceil(bits / 9) / 8) octets';
 $out = qx{$CMD -B d q nine 2>&1};
 like $out, qr/(?:packed9|dense9)\)/, 'a raw packed9 archive changed: a 9-bit form kept';
 
@@ -241,8 +262,15 @@ is $out, '', '--bits takes either length (17 octets, packed9)';
 $out = qx{$CMD -T --p9 xf v nine 2>&1 </dev/null};
 like slurp('nine'), qr/\A-packed9 135\n/, 'x -T --p9: a packed9 transfer file';
 $out = qx{$CMD xf v nine 2>&1};
-like $out, qr/in dense9 form, bit count 135/, 'x: dense9 by default';
+like $out, qr/in dense9 form, bit count 135/, 'x from a dense9 archive: dense9 by default';
 is length(slurp('nine')), 18, '... 18 octets';
+$out = qx{$CMD xf wback nine 2>&1 </dev/null};
+like $out, qr/in packed9 form, bit count 135/, 'x from a packed9 archive: packed9';
+is length(slurp('nine')), 17, '... 17 octets';
+$out = qx{$CMD -9 xf wback nine 2>&1 </dev/null};
+like $out, qr/in dense9 form/, '... -9 asks for dense9';
+is(Archive::Multics->new(file => 'wback.archive')->nine_form, 'packed9', 'nine_form: packed9');
+is(Archive::Multics->new(file => 'v.archive')->nine_form, 'dense9', '... dense9 (NINE)');
 
 chdir $old;
 done_testing;

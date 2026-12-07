@@ -377,7 +377,9 @@ named with `--name-bits`, in dense9 form.
 ## PACKED9 (0.13)
 
 packed9 is the dense9 octets without the last group's fill:
-`ceil(bits / 8)` octets, as `conv9 pack` and Multics `gzip -packed9`
+`ceil(9 * ceil(bits / 9) / 8)` octets (the characters, the last one
+whole, padded to an octet; `ceil(bits / 8)` for a multiple of 9), as
+`conv9 pack` and Multics `gzip -packed9`
 write them. The two forms are the same octets when `bits = 0 mod 72`;
 otherwise packed9 is shorter by `(9 - N mod 9) mod 9` octets, N its own
 length. Its length gives the character count, `floor(8N / 9)`, so it
@@ -396,24 +398,25 @@ Archive::Multics 0.13:
   as the default form (`NINE`). Other lengths are refused. Written back
   in the form read; `--p9` (`--packed9`) chooses packed9.
 - Transfer: `-packed9 N` beside `-dense9 N`, body exactly
-  `ceil(N / 8)` octets, `-sha256` of those octets (`sha256 -packed9`).
-  (The Multics `encode_base64 -packed9` header is still open there; this
-  mirrors `-dense9`.)
+  `ceil(9 * ceil(N / 9) / 8)` octets, `-sha256` of those octets
+  (`sha256 -packed9`), as `encode_base64 -packed9` writes it.
 - gzip: MU derivation 3 or a stored name `ENTRY.BITCOUNT.packed9`,
-  exactly `ceil(BITCOUNT / 8)` octets; each derivation's length is
+  exactly `ceil(9 * ceil(BITCOUNT / 9) / 8)` octets; each derivation's length is
   checked strictly, so dense9 octets under `.packed9` (or the reverse)
-  are refused, as Multics gunzip refuses them. Written only with `--p9`
-  (`derivation => 'packed9'`); a changed archive read from PACKED9 is
-  written by the automatic rule, DENSE9 until MR12.10. MR12.9's gunzip
-  refuses `.packed9`.
-- Components: `packed9` and `transfer_string('packed9')`; `x --p9`
-  extracts binaries in packed9 (`--name-bits`: `NAME.BITCOUNT.packed9`);
+  are refused, as Multics gunzip refuses them. A changed archive read
+  from PACKED9 is written back PACKED9 (BYTE8 if no 9-bit data is
+  left); otherwise PACKED9 is written only with `--p9` (`derivation =>
+  'packed9'`). MR12.9's gunzip refuses `.packed9`.
+- Components: `packed9` and `transfer_string('packed9')`; binaries of a
+  packed9 archive extract in packed9, and `x --p9` asks for it
+  (`--name-bits`: `NAME.BITCOUNT.packed9`);
   `--bits N` takes either length; a `NAME.BITCOUNT.FORM` name takes only
   its form's length.
-- The default 9-bit form is the constant `Archive::Multics::NINE`
-  (`dense9`). Switching it to `packed9` for MR12.10 changes the
-  automatic gzip rule, extraction, `--export` of unpacked16, and the
-  form reported for an even-word raw archive.
+- packed9 in, packed9 out. Where nothing says which form (`nine_form`),
+  the default is the constant `Archive::Multics::NINE` (`dense9`):
+  switching it to `packed9` for MR12.10 changes the automatic gzip rule
+  and extraction for archives not read in packed9, `--export` of
+  unpacked16, and the form reported for an even-word raw archive.
 
 ## Open questions
 

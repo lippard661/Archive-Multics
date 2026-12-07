@@ -366,9 +366,11 @@ sub form_opt {
 }
 
 # The 9-bit form binary components are extracted in: as an option says,
-# else the default (dense9 until MR12.10).
+# else packed9 from a packed9 archive, else the default (dense9 until
+# MR12.10).
 sub nine_opt {
-    return $opt{packed9} ? 'packed9' : $opt{dense9} ? 'dense9' : Archive::Multics::NINE();
+    my ($ar) = @_;
+    return $opt{packed9} ? 'packed9' : $opt{dense9} ? 'dense9' : $ar->nine_form;
 }
 
 # --import transfer_file archive_path: a transfer file or gzip file to a
@@ -1168,7 +1170,7 @@ sub do_extract {
         }
         my $ddir = $r ? $r->{dir} : '.';
         my $fname = $cname;
-        $fname .= '.' . $comp->bit_count . '.' . nine_opt() if $opt{name_bits} && !$comp->is_text;
+        $fname .= '.' . $comp->bit_count . '.' . nine_opt($ar) if $opt{name_bits} && !$comp->is_text;
         my $dest = $ddir eq '.' ? $fname : "$ddir/$fname";
         my $ddisp = display_path($ddir, $fname);
 
@@ -1200,16 +1202,16 @@ sub do_extract {
             }
             unless (unlink $dest) { com_err($!, $ddisp); next }
         }
-        unless ($ar->extract_component($comp, $dest, transfer => $opt{transfer}, form => nine_opt())) {
+        unless ($ar->extract_component($comp, $dest, transfer => $opt{transfer}, form => nine_opt($ar))) {
             com_err(\'', $ar->error);
             next;
         }
         if ($binary) {
             my $bc = $comp->bit_count;
             info("$ME: $ddisp has 9-bit data; written "
-                . ($opt{transfer}  ? 'as a ' . nine_opt() . " transfer file (bit count $bc)."
-                 : $opt{name_bits} ? 'in ' . nine_opt() . " form, bit count $bc (to put it back: --name-bits)."
-                                   : 'in ' . nine_opt() . " form, bit count $bc (to put it back: --bits $bc)."));
+                . ($opt{transfer}  ? 'as a ' . nine_opt($ar) . " transfer file (bit count $bc)."
+                 : $opt{name_bits} ? 'in ' . nine_opt($ar) . " form, bit count $bc (to put it back: --name-bits)."
+                                   : 'in ' . nine_opt($ar) . " form, bit count $bc (to put it back: --bits $bc)."));
         }
         $owner{$dest} = $comp;
         push @extracted, [ $comp, $dest ];
@@ -1279,7 +1281,8 @@ C<sha256 -dense9> prints for the segment on Multics.
 =item packed9
 
 The dense9 octets without that padding: the segment's bits padded only
-to an octet, ceil(I<bits>/8) octets, as C<conv9 pack> and the Multics
+to an octet, ceil(9 x ceil(I<bits>/9) / 8) octets (ceil(I<bits>/8) for
+whole characters), as C<conv9 pack> and the Multics
 C<gzip -packed9> write them. For an archive with an even number of words
 it is the same octets as dense9; for an odd number, four octets shorter.
 Its length gives the number of characters, which dense9's does not. Its
@@ -1320,8 +1323,9 @@ byte8, unless B<-9> or B<--p9> is given.
 In a dense9 archive, a component with no 9th bits set is extracted as an
 ordinary file, whose SHA-256 is what C<sha256 -byte8> prints for it on
 Multics. A component with 9-bit data, such as an object segment, is
-extracted in dense9 form (packed9 with B<--p9>), with a message; its
-SHA-256 is what C<sha256 -dense9> (C<-packed9>) prints. A raw dense9
+extracted in dense9 form (packed9 from a packed9 archive, or with
+B<--p9>), with a message; its SHA-256 is what C<sha256 -dense9>
+(C<-packed9>) prints. A raw dense9
 file does not record the component's bit count, so it cannot be put back
 exactly: to put a binary component back, or send it to Multics on its
 own, extract it with B<-T>, which writes a transfer file instead, or
@@ -1523,7 +1527,7 @@ count, instead of raw.
 With the B<r>, B<a> and B<u> keys: the one component path given is raw
 dense9 or packed9 data (for example a binary component extracted without
 B<-T>) with bit count I<n>. The file must be exactly 9 x ceil(I<n>/72)
-octets (dense9) or ceil(I<n>/8) (packed9); where the two agree, so do
+octets (dense9) or ceil(9 x ceil(I<n>/9) / 8) (packed9); where the two agree, so do
 the octets.
 The extract keys print the bit count of each binary component they
 write.
@@ -1538,7 +1542,7 @@ text components keep their names. With the B<r>, B<a>
 and B<u> keys, a file named I<name>C<.>I<BITCOUNT>C<.dense9> or
 C<.packed9> is component I<name>, raw data of that bit count in that
 form (the file must be exactly 9 x ceil(I<BITCOUNT>/72) or
-ceil(I<BITCOUNT>/8) octets); with no
+ceil(9 x ceil(I<BITCOUNT>/9) / 8) octets); with no
 paths, such a file in the working directory is the source for component
 I<name> (if there is only one). Not with B<-T> or B<--bits>. Without this
 option, such names have no special meaning.
@@ -1717,9 +1721,10 @@ C<.archive.>I<BITCOUNT>C<.unpacked16>. B<-9>, B<--p9>, B<-8> and B<--u16>
 choose the derivation when writing.
 
 PACKED9 (stored name I<entry>C<.>I<BITCOUNT>C<.packed9>, or C<MU>
-derivation 3) is read like the others, and written only with B<--p9>
-until it becomes the default for MR12.10; the C<gunzip> of MR12.9
-refuses it.
+derivation 3) is read like the others, and a change to an archive read
+from one is written back PACKED9. Otherwise it is written only with
+B<--p9> until it becomes the default for MR12.10; the C<gunzip> of
+MR12.9 refuses it.
 
 UNPACKED16, the Multics C<gzip -unpacked16> form (each character as two
 octets; stored name I<entry>C<.>I<BITCOUNT>C<.unpacked16>, or C<MU>

@@ -2,17 +2,23 @@ Revision history for Archive-Multics
 
 0.13  2026-12-07
       - packed9: the dense9 octets without the last group's fill,
-        ceil(bits / 8) octets, as conv9 pack and Multics gzip -packed9
+        its characters padded to an octet, ceil(9 * ceil(bits / 9) / 8)
+        octets (ceil(bits / 8) for whole characters), as conv9 pack,
+        convert_packed9_$pack9 and Multics gzip -packed9
         write them; the same octets as dense9 for an even number of
         words, four fewer for an odd one. Read raw (9k + 5 octets is
         packed9; 9k is dense9, or for an even word count the default
         form), as a "-packed9 N" transfer, and as PACKED9 gzip (MU
         derivation 3, or a stored name ".BITCOUNT.packed9", exactly
-        ceil(bits / 8) octets). Written with --p9 (--packed9), encoding
+        ceil(9 * ceil(bits / 9) / 8) octets). Written with --p9 (--packed9), encoding
         => 'packed9', or set_gzip derivation => 'packed9'.
       - A gzip stored name ending ".BITCOUNT.packed9" is PACKED9, not
         DENSE9 as 0.11 read it: the Multics gunzip of 0.11's time
         refused the name, and now reads it as packed9.
+      - packed9 in, packed9 out: a raw or transfer archive keeps its form;
+        a changed archive read from PACKED9 gzip is written back PACKED9
+        (BYTE8 if no 9-bit data is left); binary components of a packed9
+        archive are extracted in packed9 (nine_form says which form).
       - Components: packed9 and transfer_string('packed9'); x --p9
         extracts binaries in packed9 (--name-bits: NAME.BITCOUNT.packed9);
         --bits N takes either length, and a NAME.BITCOUNT.dense9 or

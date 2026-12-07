@@ -32,7 +32,8 @@ use constant MAX_OCTETS   => 9 * int((9_400_320 + 71) / 72); # its dense9 size
 # octets, big-endian, the first 0 or 1.
 use constant MAX_U16_OCTETS => 2 * int(9_400_320 / 9);       # one segment
 # packed9 (Multics gzip -packed9, conv9 pack): the dense9 octets without the
-# last group's fill, ceil(bits / 8) octets. Its length gives the character
+# last group's fill: its characters (the last one whole) padded to an
+# octet, ceil(9 * ceil(bits / 9) / 8) octets. Its length gives the character
 # count, floor(8 * octets / 9); dense9's does not.
 # The form 9-bit data is written in when nothing says which: dense9 until
 # MR12.10, packed9 from then (backlog/PACKED9-MIGRATION.md).
@@ -300,9 +301,10 @@ sub _gzip_string {
     my $g = $self->{gzip};
     my $d = $g->{derivation_opt} // 'auto';
     my $ninth = $s =~ /[^\x00-\xFF]/;
-    # The Multics rule: BYTE8 when it loses nothing, else the default
-    # 9-bit form (DENSE9 until MR12.10, then PACKED9).
-    $d = $ninth ? NINE : 'byte8' if $d eq 'auto';
+    # The Multics rule: BYTE8 when it loses nothing, else 9-bit: PACKED9
+    # if the archive was read in packed9, else the default (DENSE9 until
+    # MR12.10, then PACKED9).
+    $d = $ninth ? $self->nine_form : 'byte8' if $d eq 'auto';
     my $bits = 9 * length $s;
     return $self->_fail(io => "The archive is $bits bits; the limit is " . MAX_BITS . '.')
         if $bits > MAX_BITS;
@@ -437,6 +439,11 @@ sub bit_count {
 }
 
 sub encoding { $_[0]{encoding} }
+
+# The 9-bit form used when nothing says which (gzip's automatic rule,
+# binary components extracted): packed9 for an archive read in packed9
+# (raw, transfer or gzip), else the default, NINE.
+sub nine_form { ($_[0]{encoding} // '') eq 'packed9' ? 'packed9' : NINE }
 sub is_transfer { $_[0]{transfer} || $_[0]{b64} ? 1 : 0 }
 
 # set_encoding('byte8'), set_encoding('dense9' or 'packed9', transfer =>
@@ -457,11 +464,13 @@ sub set_encoding {
 # dense9 or packed9.
 sub _is9 { my $f = shift // ''; $f eq 'dense9' || $f eq 'packed9' }
 
-# The octets $bits bits take: 9 * ceil(bits / 72) in dense9, ceil(bits / 8)
-# in packed9.
+# The octets $bits bits take: 9 * ceil(bits / 72) in dense9; in packed9,
+# ceil(9 * chars / 8), chars = ceil(bits / 9) (whole characters, as conv9
+# and convert_packed9_$pack9 pack them).
+# For a bit count that is a multiple of 9, that is ceil(bits / 8).
 sub _octets9 {
     my ($bits, $form) = @_;
-    return $form eq 'packed9' ? int(($bits + 7) / 8) : 9 * int(($bits + 71) / 72);
+    return $form eq 'packed9' ? int((9 * int(($bits + 8) / 9) + 7) / 8) : 9 * int(($bits + 71) / 72);
 }
 
 # Pack characters (ordinals 0-511) into big-endian 9-bit fields, keep the
@@ -594,7 +603,7 @@ sub _transfer_headers {
 # transfer ("-dense9 N" or "-packed9 N"), (undef, octets) for one with only
 # a "-sha256" line (byte8 data: an archive, or a gzip file), or an empty
 # list with an error. With a bit count, the octet count must be exactly
-# 9 * ceil(N / 72) (dense9) or ceil(N / 8) (packed9), as decode_base64
+# 9 * ceil(N / 72) (dense9) or ceil(9 * ceil(N / 9) / 8) (packed9), as decode_base64
 # requires, so a truncated transfer is caught; with "-sha256", the octets
 # must have that digest.
 sub _decode_transfer {
@@ -647,7 +656,7 @@ sub _check_pad {
 #
 # With bits => N, the contents are raw dense9 or packed9 octets holding a
 # component of bit count N: exactly 9 * ceil(N / 72) octets (dense9) or
-# ceil(N / 8) (packed9). Given N, each length names one form, or both are
+# ceil(9 * ceil(N / 9) / 8) (packed9). Given N, each length names one form, or both are
 # the same octets. With form => 'dense9' or 'packed9' (a file named
 # NAME.BITCOUNT.dense9 or .packed9), only that form's length is taken.
 sub source_data {
@@ -1377,7 +1386,7 @@ sub extract_component {
              | (substr($m, 1, 1) eq 'e' ? 0111 : 0)
              | (substr($m, 2, 1) eq 'w' ? 0222 : 0);
     $perm &= ~umask;
-    my $form = $o{form} // NINE;
+    my $form = $o{form} // $self->nine_form;
     croak "form must be 'dense9' or 'packed9'" unless _is9($form);
     my $out = !$binary ? $c->data : $o{transfer} ? $c->transfer_string($form)
             : $form eq 'packed9' ? $c->packed9 : $c->dense9;
@@ -1426,7 +1435,9 @@ Multics C<archive> command, as transferred to Unix either in text mode
 ("byte8": one octet per 9-bit Multics character, 9th bit lost), or with
 every bit kept in "dense9" form (8 characters in 9 octets, the last group
 of 9 filled with zeros) or "packed9" form (the same octets without that
-fill: C<ceil(bits / 8)> octets, as C<conv9 pack> writes them), raw or as a
+fill, the characters padded to an octet: C<ceil(9 * ceil(bits / 9) / 8)>
+octets, C<ceil(bits / 8)> for whole characters, as C<conv9 pack> writes
+them), raw or as a
 transfer file (C<encode_base64> output: header lines C<-dense9> I<N>,
 C<-packed9> I<N> or C<-byte8>, and/or C<-sha256> I<digest>, in any order,
 then base64; the digest, of the octets carried, is checked), and gzipped
@@ -1457,7 +1468,7 @@ walked, and a data length over six is allowed), else from a stored name
 ending C<.>I<BITCOUNT>C<.dense9>, C<.>I<BITCOUNT>C<.packed9> or
 C<.>I<BITCOUNT>C<.unpacked16>, else nine bits to the octet. A bit count
 given must match both the octet count (DENSE9 C<9 * ceil(bits / 72)>,
-PACKED9 C<ceil(bits / 8)>, UNPACKED16 twice the number of characters)
+PACKED9 C<ceil(9 * ceil(bits / 9) / 8)>, UNPACKED16 twice the number of characters)
 and the archive's own. Only one member is
 read, a gzip file inside a gzip file is refused, the expanded size is
 limited to one segment, and the stored name is never used as a file name.
@@ -1467,10 +1478,12 @@ BYTE8 unless the archive holds 9-bit data, DENSE9 otherwise, with the
 stored name I<entry> (BYTE8) or I<entry>C<.>I<BITCOUNT>C<.dense9>
 (DENSE9), no extra field, and operating system code 3 (Unix). An
 archive read from a gzip file is written back as one, by the same rule,
-whatever derivation it was read in. PACKED9 is written only when asked
-for (C<derivation =E<gt> 'packed9'>), with the stored name
-I<entry>C<.>I<BITCOUNT>C<.packed9>, until it becomes the default for
-MR12.10; the C<gunzip> of MR12.9 refuses it. UNPACKED16 is written only
+whatever derivation it was read in, except that one read as PACKED9 is
+written back PACKED9 (BYTE8 if it no longer holds 9-bit data). PACKED9
+is otherwise written only when asked for (C<derivation =E<gt>
+'packed9'>), with the stored name I<entry>C<.>I<BITCOUNT>C<.packed9>,
+until it becomes the default for MR12.10; the C<gunzip> of MR12.9
+refuses it. UNPACKED16 is written only
 when asked for (C<derivation =E<gt> 'unpacked16'>), with the stored name
 I<entry>C<.>I<BITCOUNT>C<.unpacked16>: the C<gunzip> of MR12.9 and
 earlier reads such a file as BYTE8, without an error, and makes a
@@ -1581,6 +1594,12 @@ C<-sha256> lines; byte8: a C<-sha256> line; then base64; unpacked16 has
 no transfer form), and a way to change both. Writing byte8 fails with C<ninth_bit> if any
 component has 9-bit data.
 
+=head2 nine_form
+
+The 9-bit form used where nothing says which (the automatic gzip rule,
+binary components extracted): C<packed9> if the archive was read in
+packed9 (raw, transfer or gzip), else C<NINE> (dense9 until MR12.10).
+
 =head2 is_gzip, gzip_info, set_gzip($on, name => $entry, derivation => $d, transfer => $bool)
 
 Whether the archive was read from, and will be written as, a gzip file;
@@ -1602,7 +1621,7 @@ What a source file's contents become as a component: a dense9 or packed9
 transfer file gives its characters and C<bit_count =E<gt> N>; anything
 else is octets; with C<bits>, the contents are raw dense9 or packed9 data
 of that bit count, told apart by their length (C<9 * ceil(bits / 72)> or
-C<ceil(bits / 8)>; where these agree, the octets are the same), or of
+C<ceil(9 * ceil(bits / 9) / 8)>; where these agree, the octets are the same), or of
 the one C<form> given. Returns C<($data, %attributes)> for C<replace_component> and the
 like, or an empty list (with an error) if a transfer file is malformed or
 the length does not fit C<bits>.
@@ -1719,7 +1738,7 @@ The name defaults to the file's base name. A dense9 or packed9 transfer
 file (such as a binary component extracted earlier) is added with its
 exact bit count and 9th bits. With C<bits>, the file is taken as raw
 dense9 or packed9 data of that bit count (as C<source_data>), and must be
-exactly C<9 * ceil(bits / 72)> or C<ceil(bits / 8)> octets.
+exactly C<9 * ceil(bits / 72)> or C<ceil(9 * ceil(bits / 9) / 8)> octets.
 
 =head2 extract_component($name_or_component, [$dest], force => 1, transfer => 1, form => $form)
 
@@ -1728,7 +1747,8 @@ times). Given a component object (from C<list_components>), that
 component is written, even if an earlier one has the same name. An existing file is replaced only with C<force>. A component
 that is not text (9th bits set, or a bit count that is not a whole
 number of characters) is written in C<form>, C<dense9> or C<packed9>
-(by default C<NINE>, dense9 until MR12.10), as raw octets (whose
+(by default C<nine_form>: packed9 from a packed9 archive, else C<NINE>,
+dense9 until MR12.10), as raw octets (whose
 SHA-256 is C<sha256 -dense9> or C<-packed9> of the segment on Multics) or, with
 C<transfer>, as a transfer file, which records the bit count so that the
 file can be added back exactly. Either only if all its bits are known

@@ -63,7 +63,8 @@ sub dense9 {
 }
 
 # The component's bits in packed9 form: the dense9 octets without the last
-# group's fill, ceil(bit_count / 8) octets.
+# group's fill, its characters (the last one whole) padded to an octet,
+# ceil(9 * ceil(bit_count / 9) / 8) octets.
 sub packed9 {
     my $self = shift;
     return Archive::Multics::_pack9($self->{cdata} // $self->{data}, $self->{bit_count}, 'packed9');
