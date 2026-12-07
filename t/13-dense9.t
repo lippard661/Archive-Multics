@@ -187,7 +187,7 @@ my $dir = abs_path(tempdir(CLEANUP => 1));
         'command: replacing a binary from a raw file without --bits refused';
     my $raw_sha = Archive::Multics->new(file => "bsh.archive")->get_component('sha256')->dense9;
     $out = qx{"$^X" "-I$ROOT/lib" "$ROOT/bin/archive" --bits 70236 r back sha256 2>&1};
-    like $out, qr/raw dense9 data of bit count 70236 is 8784/, 'command: --bits with a wrong count refused';
+    like $out, qr/raw data of bit count 70236 is 8784 in dense9 or 8780 in packed9/, 'command: --bits with a wrong count refused';
     $out = qx{"$^X" "-I$ROOT/lib" "$ROOT/bin/archive" --bits 70200 r back sha256 2>&1};
     is $out, '', 'command: --bits 70200 accepted';
     is(Archive::Multics->new(file => "back.archive")->get_component('sha256')->dense9, $raw_sha,
@@ -354,7 +354,7 @@ my $dir = abs_path(tempdir(CLEANUP => 1));
     like $out, qr/raw dense9 data of bit count 70236 is 8784/, 'a wrong bit count in the name refused';
     spew('sha256.70200.dense9', slurp('sha256.70236.dense9'));
     $out = qx{$A --name-bits r bsh 2>&1};
-    like $out, qr/More than one sha256\.BITCOUNT\.dense9 file/, 'global: two such files for a name refused';
+    like $out, qr/More than one sha256\.BITCOUNT\.dense9 or \.packed9 file/, 'global: two such files for a name refused';
 
     $out = qx{$A r bsh sha256.70200.dense9 2>&1};
     $a = Archive::Multics->new(file => 'bsh.archive');

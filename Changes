@@ -1,5 +1,25 @@
 Revision history for Archive-Multics
 
+0.13  2026-12-07
+      - packed9: the dense9 octets without the last group's fill,
+        ceil(bits / 8) octets, as conv9 pack and Multics gzip -packed9
+        write them; the same octets as dense9 for an even number of
+        words, four fewer for an odd one. Read raw (9k + 5 octets is
+        packed9; 9k is dense9, or for an even word count the default
+        form), as a "-packed9 N" transfer, and as PACKED9 gzip (MU
+        derivation 3, or a stored name ".BITCOUNT.packed9", exactly
+        ceil(bits / 8) octets). Written with --p9 (--packed9), encoding
+        => 'packed9', or set_gzip derivation => 'packed9'.
+      - A gzip stored name ending ".BITCOUNT.packed9" is PACKED9, not
+        DENSE9 as 0.11 read it: the Multics gunzip of 0.11's time
+        refused the name, and now reads it as packed9.
+      - Components: packed9 and transfer_string('packed9'); x --p9
+        extracts binaries in packed9 (--name-bits: NAME.BITCOUNT.packed9);
+        --bits N takes either length, and a NAME.BITCOUNT.dense9 or
+        .packed9 name only its own.
+      - dense9 remains the default 9-bit form (Archive::Multics::NINE)
+        until Multics MR12.10, when it becomes packed9.
+
 0.12  2026-12-06
       - Data too large for a segment (more than 1,044,480 characters) is
         reported as such (error code too_big), instead of as "Component

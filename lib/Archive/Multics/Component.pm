@@ -62,10 +62,20 @@ sub dense9 {
     return Archive::Multics::_pack9($self->{cdata} // $self->{data}, $self->{bit_count});
 }
 
-# The component as a dense9 transfer file, as decode_base64 reads it.
-sub transfer_string {
+# The component's bits in packed9 form: the dense9 octets without the last
+# group's fill, ceil(bit_count / 8) octets.
+sub packed9 {
     my $self = shift;
-    return Archive::Multics::_encode_transfer($self->dense9, $self->{bit_count});
+    return Archive::Multics::_pack9($self->{cdata} // $self->{data}, $self->{bit_count}, 'packed9');
+}
+
+# The component as a dense9 (default) or packed9 transfer file, as
+# decode_base64 reads it.
+sub transfer_string {
+    my ($self, $form) = @_;
+    $form //= Archive::Multics::NINE();
+    return Archive::Multics::_encode_transfer($form eq 'packed9' ? $self->packed9 : $self->dense9,
+        $self->{bit_count}, $form);
 }
 
 sub data      { $_[0]{data} }

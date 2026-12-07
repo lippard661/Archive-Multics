@@ -128,8 +128,8 @@ my $b8 = $src->as_string;                                   # a byte8 source arc
     ok $b->read_string(gz($U16, ExtraField => $mu)), 'MU derivation 2' or diag $b->error;
     is $b->gzip_info->{derivation}, 'unpacked16', '... unpacked16';
     is $b->gzip_info->{bits_from}, 'MU subfield', '... bit count from MU';
-    ok !$b->read_string(gz($U16, ExtraField => pack('a2 v C C V', 'MU', 6, 1, 3, $BITS))), 'MU derivation 3 refused';
-    like $b->error, qr/unknown derivation \(3\)/, '... says so';
+    ok !$b->read_string(gz($U16, ExtraField => pack('a2 v C C V', 'MU', 6, 1, 4, $BITS))), 'MU derivation 4 refused';
+    like $b->error, qr/unknown derivation \(4\)/, '... says so';
     ok !$b->read_string(gz($U16, ExtraField => pack('a2 v C C V', 'MU', 6, 1, 2, $BITS + 36))), 'MU bit count wrong';
     like $b->error, qr/which is 46008 octets; it holds 46000/, '... octet count 2 * ceil(bits / 9)';
 
@@ -137,9 +137,10 @@ my $b8 = $src->as_string;                                   # a byte8 source arc
     is $b->error_code, 'bad_gzip', '... bad_gzip';
     ok !$b->read_string(gz($raw, Name => "x.archive.$BITS.unpacked16")), 'a DENSE9 payload named unpacked16 refused';
 
-    # ".packed9" (gunzip reads it as DENSE9).
-    ok $b->read_string(gz($raw, Name => "bsh.archive.$BITS.packed9")), 'stored name .packed9 read as DENSE9';
-    is $b->gzip_info->{derivation}, 'dense9', '... dense9';
+    # ".packed9" is PACKED9 (t/20-packed9.t); for an even number of words
+    # its octets are DENSE9's.
+    ok $b->read_string(gz($raw, Name => "bsh.archive.$BITS.packed9")), 'stored name .packed9, an even number of words';
+    is $b->gzip_info->{derivation}, 'packed9', '... packed9';
     is $b->gzip_info->{name}, 'bsh.archive', '... entry name';
 
     # With no MU and an ordinary name, an unpacked16 payload is still
@@ -174,7 +175,7 @@ like $out, qr/unpacked16\)/, '--u16 converts a dense9 archive';
 is substr(slurp('v.archive'), 0, 4), "\0\x0C\0\x0A", '... unpacked16 octets';
 
 $out = qx{$CMD -9 --unpacked16 t v 2>&1};
-like $out, qr/Only one of --dense9, --byte8 and --unpacked16/, '-9 with --unpacked16 refused';
+like $out, qr/Only one of --dense9, --packed9, --byte8 and --unpacked16/, '-9 with --unpacked16 refused';
 is $? >> 8, 2, '... status 2';
 
 # gzip.

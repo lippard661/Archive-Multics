@@ -93,6 +93,10 @@ From Perl:
   -unpacked16`, two octets a character) is read too, gzipped or raw (as
   `gunzip -N` leaves it), and written only with `--u16`: MR12.9's
   gunzip silently misreads it.
+- packed9 (the dense9 octets without the last group's fill, as `conv9
+  pack` and `gzip -packed9` write them) is read raw, as a `-packed9`
+  transfer, and as PACKED9 gzip, and written with `--p9`. dense9 stays
+  the default for 9-bit data until Multics MR12.10, then packed9.
 - Archives downloaded from the MIT Multics source site end with Bull's
   copyright notice, appended as a malformed extra component. It is
   recognized, ignored with a warning, and left out of anything written.
